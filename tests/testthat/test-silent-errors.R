@@ -122,3 +122,35 @@ test_that("aipw: without a cluster, ps is the forest's own propensity score", {
   expect_equal(f$est$event$Std.Error, by_hand[["std.err"]])
   expect_equal(f$ps, as.numeric(cf$W.hat))
 })
+
+# ---- 3. missing_data = "available" ---------------------------------------
+
+test_that("available: event and dynamic estimates for one year agree", {
+  holes <- wide
+  set.seed(5)
+  holes$Y_4[sample(nrow(holes), 40)] <- NA
+  used <- !is.na(holes$Y_4)
+  run <- function(z, m, tp) {
+    set.seed(7)
+    fdid(z, tr_period = 4, ref_period = 3, entire_period = 3:4, method = m,
+         target.pop = tp, missing_data = "available")
+  }
+  for (cfg in list(c("did", "all"), c("ols1", "all"), c("ols2", "all"), c("ols2", "1"),
+                   c("ebal", "1"), c("ipw", "all"))) {
+    f <- run(holes, cfg[1], cfg[2])
+    expect_equal(f$est$event$Estimate, f$dynamic["4", "Estimate"],
+                 label = paste(cfg, collapse = " "))
+  }
+  for (m in c("ipw", "aipw")) {
+    f <- run(holes, m, "all")
+    g <- run(holes[used, ], m, "all")
+    expect_equal(f$est$event, g$est$event)
+    # ps lines up with G, and is NA for the units that were not used
+    expect_length(f$ps, length(f$G))
+    expect_identical(is.na(f$ps), !used)
+    expect_equal(f$ps[used], g$ps)
+    grDevices::pdf(NULL)
+    expect_invisible(plot(f, type = "overlap"))
+    grDevices::dev.off()
+  }
+})

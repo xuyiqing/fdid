@@ -20,7 +20,9 @@
 #'   \item \code{"listwise"}: Drop any row missing \strong{any} relevant column (including
 #'     outcomes in the periods used).
 #'   \item \code{"available"}: Drop rows only if they are missing in group/covariates/cluster
-#'     columns, but allow partial usage of outcomes.
+#'     columns, but allow partial usage of outcomes. Each estimate uses the units with an
+#'     outcome in the reference period and in at least one of the periods it covers; a unit
+#'     observed in only some of those periods is averaged over the periods it has.
 #' }
 #' Default is \code{"listwise"}.
 #' @param nsims Number of simulations for bootstrap variance estimation.
@@ -48,7 +50,8 @@
 #'   \item{times}{All numeric time columns found.}
 #'   \item{G}{Group indicator (0/1).}
 #'   \item{ps}{Propensity scores used by the event estimate (if \code{ipw} or \code{aipw} method used).
-#'     For \code{aipw}, these are the causal forest's own propensity scores.}
+#'     For \code{aipw}, these are the causal forest's own propensity scores.
+#'     \code{NA} for units the event estimate did not use.}
 #'   \item{call}{The matched call.}
 #'   \item{target.pop}{Character indicating the target population used.}
 #'
@@ -606,9 +609,19 @@ fdid <- function(s,
   }
 
   # ----- Single FDID estimate (static) -----
-  static_result_vec <- get_estimate(s, method, vartype, covar, "event")
-  # Propensity scores the event estimate used (NULL unless ipw or aipw)
-  ps_vec <- attr(static_result_vec, "ps")
+  # Units with no event-period (or no reference-period) outcome are dropped
+  # first, as in the dynamic, pre and post estimates
+  has_event <- !is.na(s$tempY)
+  static_result_vec <- get_estimate(s[has_event, , drop = FALSE],
+                                    method, vartype, covar, "event")
+  # Propensity scores the event estimate used (NULL unless ipw or aipw), in the
+  # order of `G`; NA for units it did not use
+  ps_used <- attr(static_result_vec, "ps")
+  ps_vec  <- NULL
+  if (!is.null(ps_used)) {
+    ps_vec <- rep(NA_real_, nrow(s))
+    ps_vec[has_event] <- ps_used
+  }
   attr(static_result_vec, "ps") <- NULL
   static_result <- as.data.frame(t(static_result_vec))
 

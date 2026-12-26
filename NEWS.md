@@ -1,3 +1,10 @@
+# fdid (development version)
+
+* `method = "ebal"`: covariates are standardized before balancing, so the estimate no longer depends on their units, and a warning names the estimates for which balancing did not converge. Before, such estimates were returned silently.
+* `method = "aipw"`: `cluster_label` is now used, so the standard error is clustered. The causal forest also samples by cluster, so the point estimate changes too, and can change noticeably when there are few clusters. The returned `ps` is the causal forest's own propensity score instead of a separate logit fit.
+* `missing_data = "available"`: units with no event-period outcome are dropped before the event estimate, as in the dynamic estimates. This changes event estimates for `ols2`, `ebal` and `ipw`, and `aipw` no longer stops with an error. `ps` is `NA` for units the event estimate did not use.
+* `fdid_prepare()` stops, naming the units, when `G` or the cluster changes within a unit instead of duplicating those units. If the value is only missing in some rows, the unit's known value is used.
+
 # fdid 0.2.0
 
 * Initial public release.

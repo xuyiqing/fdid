@@ -31,7 +31,8 @@ Example: \code{c(1958, 1959, 1960, 1961)}.}
 
 \item{method}{A string specifying the estimation method.
 Options: \code{"ols1"}, \code{"ols2"}, \code{"did"}, \code{"ebal"}, \code{"ipw"}, \code{"aipw"}.
-Default is \code{"ols1"}.}
+Default is \code{"ols1"}.
+For \code{"ebal"}, a warning names the estimates for which entropy balancing did not converge.}
 
 \item{vartype}{A string specifying the variance estimation type.
 Options: \code{"robust"}, \code{"bootstrap"}, \code{"jackknife"}.

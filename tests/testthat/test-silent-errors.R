@@ -94,3 +94,31 @@ test_that("ebal: warns, naming the estimates, when exact balance is not reached"
   expect_length(w, 2)
   expect_match(w[2], "did not converge in [0-9]+ bootstrap replicates")
 })
+
+# ---- 2. aipw: clusters and propensity scores -----------------------------
+
+test_that("aipw: cluster_label gives grf's cluster-robust standard error", {
+  wc <- prep(panel, cluster = "CL")
+  y  <- (wc$Y_4 + wc$Y_5) / 2 - wc$Y_3
+  set.seed(3)
+  f  <- fdid(wc, tr_period = 4:5, ref_period = 3, entire_period = 3:5, method = "aipw")
+  set.seed(3)
+  cf <- grf::causal_forest(wc[, c("x1", "x2")], y, wc$G,
+                           clusters = as.integer(factor(wc$c)))
+  by_hand <- grf::average_treatment_effect(cf, target.sample = "all", method = "AIPW")
+  expect_equal(f$est$event$Estimate,  by_hand[["estimate"]])
+  expect_equal(f$est$event$Std.Error, by_hand[["std.err"]])
+  expect_equal(f$ps, as.numeric(cf$W.hat))
+})
+
+test_that("aipw: without a cluster, ps is the forest's own propensity score", {
+  y <- (wide$Y_4 + wide$Y_5) / 2 - wide$Y_3
+  set.seed(3)
+  f <- fdid(wide, tr_period = 4:5, ref_period = 3, entire_period = 3:5, method = "aipw")
+  set.seed(3)
+  cf <- grf::causal_forest(wide[, c("x1", "x2")], y, wide$G)
+  by_hand <- grf::average_treatment_effect(cf, target.sample = "all", method = "AIPW")
+  expect_equal(f$est$event$Estimate,  by_hand[["estimate"]])
+  expect_equal(f$est$event$Std.Error, by_hand[["std.err"]])
+  expect_equal(f$ps, as.numeric(cf$W.hat))
+})

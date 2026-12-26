@@ -47,7 +47,8 @@
 #'   \item{vartype}{Variance type used.}
 #'   \item{times}{All numeric time columns found.}
 #'   \item{G}{Group indicator (0/1).}
-#'   \item{ps}{Propensity scores (if \code{ipw} or \code{aipw} method used).}
+#'   \item{ps}{Propensity scores used by the event estimate (if \code{ipw} or \code{aipw} method used).
+#'     For \code{aipw}, these are the causal forest's own propensity scores.}
 #'   \item{call}{The matched call.}
 #'   \item{target.pop}{Character indicating the target population used.}
 #'
@@ -418,7 +419,8 @@ fdid <- function(s,
 
     # avoid 0/1 probabilities (infinite weights)
     eps <- 1e-6
-    ps <- pmin(pmax(as.numeric(ps), eps), 1 - eps)
+    ps_raw <- as.numeric(ps)
+    ps <- pmin(pmax(ps_raw, eps), 1 - eps)
 
     # 2) weights: ATT vs ATE
     wts <- switch(target.pop,
@@ -444,12 +446,14 @@ fdid <- function(s,
 
     est <- as.numeric(ipw["estimate"])
     se_ <- as.numeric(ipw["std.err"])
-    c(
+    out <- c(
       Estimate  = est,
       Std.Error = se_,
       CI_Lower  = est - 1.96 * se_,
       CI_Upper  = est + 1.96 * se_
     )
+    attr(out, "ps") <- ps_raw
+    out
   }
 
   # AIPW estimation using grf::causal_forest
@@ -461,7 +465,10 @@ fdid <- function(s,
     Y <- d$tempY
     W <- d$G
 
-    c.forest <- grf::causal_forest(X, Y, W)
+    # grf needs numeric cluster ids; with clusters, both the forest's sampling
+    # and the standard error are by cluster
+    cl <- if (is.null(cluster)) NULL else as.integer(factor(d[[cluster]]))
+    c.forest <- grf::causal_forest(X, Y, W, clusters = cl)
     att      <- grf::average_treatment_effect(
       c.forest,
       target.sample = switch(target.pop, "1" = "treated", "0" = "control", "all" = "all"),
@@ -469,12 +476,14 @@ fdid <- function(s,
     )
     est <- as.numeric(att["estimate"])
     se_ <- as.numeric(att["std.err"])
-    c(
+    out <- c(
       Estimate  = est,
       Std.Error = se_,
       CI_Lower  = est - 1.96 * se_,
       CI_Upper  = est + 1.96 * se_
     )
+    attr(out, "ps") <- as.numeric(c.forest$W.hat)
+    out
   }
 
 
@@ -539,6 +548,7 @@ fdid <- function(s,
     ci_upper   <- main_est + (boot_mean - q[1])
     out <- c(Estimate=main_est, Std.Error=se_, CI_Lower=ci_lower, CI_Upper=ci_upper)
     attr(out, "ebal_failed") <- attr(main_fit, "ebal_failed")
+    attr(out, "ps") <- attr(main_fit, "ps")
     out
   }
 
@@ -577,6 +587,7 @@ fdid <- function(s,
     ci_upper <- main_est + z_crit * se_
     out <- c(Estimate=main_est, Std.Error=se_, CI_Lower=ci_lower, CI_Upper=ci_upper)
     attr(out, "ebal_failed") <- attr(main_fit, "ebal_failed")
+    attr(out, "ps") <- attr(main_fit, "ps")
     out
   }
 
@@ -596,6 +607,9 @@ fdid <- function(s,
 
   # ----- Single FDID estimate (static) -----
   static_result_vec <- get_estimate(s, method, vartype, covar, "event")
+  # Propensity scores the event estimate used (NULL unless ipw or aipw)
+  ps_vec <- attr(static_result_vec, "ps")
+  attr(static_result_vec, "ps") <- NULL
   static_result <- as.data.frame(t(static_result_vec))
 
   # ----- Dynamic FDID for each time column -----
@@ -677,27 +691,6 @@ fdid <- function(s,
         CI_Upper = m0 + zval * se0
       )
     )
-  }
-
-  # ----- Propensity Scores (only for IPW & AIPW) -----
-  ps_vec <- NULL
-  if (method %in% c("aipw", "ipw")) {
-    if (length(covar) == 0) {
-      ps_vec <- rep(mean(s$G, na.rm=TRUE), nrow(s))
-    } else if (method == "ipw") {
-      # match IPW estimation ps (GRF)
-      if (!requireNamespace("grf", quietly = TRUE)) {
-        stop("Method 'ipw' requires the 'grf' package.")
-      }
-      X <- s[, covar, drop = FALSE]
-      pf <- grf::probability_forest(X = X, Y = as.factor(s$G), seed = 1234)
-      ps_vec <- as.numeric(pf$predictions[, 2])
-    } else {
-      # AIPW output ps (GLM)
-      ps_formula <- as.formula(paste("G ~", paste(covar, collapse=" + ")))
-      ps_fit <- glm(ps_formula, data=s, family=binomial)
-      ps_vec <- predict(ps_fit, newdata=s, type="response")
-    }
   }
 
   # ----- Pre-event & Post-event aggregates -----

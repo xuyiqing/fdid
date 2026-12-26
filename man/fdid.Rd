@@ -75,7 +75,8 @@ A list with the following components:
   \item{vartype}{Variance type used.}
   \item{times}{All numeric time columns found.}
   \item{G}{Group indicator (0/1).}
-  \item{ps}{Propensity scores (if \code{ipw} or \code{aipw} method used).}
+  \item{ps}{Propensity scores used by the event estimate (if \code{ipw} or \code{aipw} method used).
+    For \code{aipw}, these are the causal forest's own propensity scores.}
   \item{call}{The matched call.}
   \item{target.pop}{Character indicating the target population used.}
 }

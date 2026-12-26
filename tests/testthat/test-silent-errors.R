@@ -167,3 +167,15 @@ test_that("fdid_prepare stops and names the units when G or the cluster changes"
   expect_error(prep(d, cluster = "CL"), "'CL' must not change.*200 unit\\(s\\): .*\\.\\.\\.")
   expect_equal(nrow(prep(panel, cluster = "CL")), 200)
 })
+
+test_that("fdid_prepare uses the known value when G or the cluster is missing in some rows", {
+  d <- panel
+  d$G[d$t > 1]   <- NA
+  d$CL[d$t != 2] <- NA
+  expect_equal(prep(d, cluster = "CL"), prep(panel, cluster = "CL"))
+  # a unit whose G is never observed stays missing, as before
+  d$G[d$id == 9] <- NA
+  out <- prep(d)
+  expect_equal(nrow(out), 200)
+  expect_identical(out$unit[is.na(out$G)], 9L)
+})

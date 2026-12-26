@@ -22,14 +22,16 @@ fdid_prepare(
 \item{X_labels}{A character vector specifying the column names of the time-varying covariates.}
 
 \item{G_label}{A string specifying the column name of the group variable (e.g., treatment vs. control).
-It must not change over time within a unit.}
+It must not change over time within a unit; if it is missing in some of a unit's rows,
+the unit's non-missing value is used.}
 
 \item{unit_label}{A string specifying the column name of the unit identifier (e.g., individual or entity).}
 
 \item{time_label}{A string specifying the column name of the time variable.}
 
 \item{cluster_label}{An optional string specifying the column name of the clustering variable. Default is `NULL`.
-It must not change over time within a unit.}
+It must not change over time within a unit; if it is missing in some of a unit's rows,
+the unit's non-missing value is used.}
 }
 \value{
 A data frame in wide format with the following:

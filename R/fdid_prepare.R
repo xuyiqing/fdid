@@ -7,11 +7,13 @@
 #' @param Y_label A string specifying the column name of the outcome variable.
 #' @param X_labels A character vector specifying the column names of the time-varying covariates.
 #' @param G_label A string specifying the column name of the group variable (e.g., treatment vs. control).
-#'   It must not change over time within a unit.
+#'   It must not change over time within a unit; if it is missing in some of a unit's rows,
+#'   the unit's non-missing value is used.
 #' @param unit_label A string specifying the column name of the unit identifier (e.g., individual or entity).
 #' @param time_label A string specifying the column name of the time variable.
 #' @param cluster_label An optional string specifying the column name of the clustering variable. Default is `NULL`.
-#'   It must not change over time within a unit.
+#'   It must not change over time within a unit; if it is missing in some of a unit's rows,
+#'   the unit's non-missing value is used.
 #'
 #' @return A data frame in wide format with the following:
 #' - Outcome variable pivoted to wide format with time columns.
@@ -52,6 +54,15 @@ fdid_prepare <- function(data,
                              unit_label,
                              time_label,
                              cluster_label = NULL) {
+
+  # A unit's G or cluster may be missing in some rows (e.g. recorded only at
+  # baseline): use the unit's non-missing value in all its rows.
+  for (lab in c(G_label, cluster_label)) {
+    known <- which(!is.na(data[[lab]]))
+    fill  <- known[match(data[[unit_label]], data[[unit_label]][known])]
+    gaps  <- which(is.na(data[[lab]]) & !is.na(fill))
+    data[[lab]][gaps] <- data[[lab]][fill[gaps]]
+  }
 
   # 0. G and the cluster are fixed features of a unit. If one changes within a
   #    unit, the joins below would duplicate the unit.

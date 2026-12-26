@@ -11,6 +11,7 @@
 #' @param method A string specifying the estimation method.
 #'   Options: \code{"ols1"}, \code{"ols2"}, \code{"did"}, \code{"ebal"}, \code{"ipw"}, \code{"aipw"}.
 #'   Default is \code{"ols1"}.
+#'   For \code{"ebal"}, a warning names the estimates for which entropy balancing did not converge.
 #' @param vartype A string specifying the variance estimation type.
 #'   Options: \code{"robust"}, \code{"bootstrap"}, \code{"jackknife"}.
 #'   Default is \code{"robust"}.
@@ -19,7 +20,9 @@
 #'   \item \code{"listwise"}: Drop any row missing \strong{any} relevant column (including
 #'     outcomes in the periods used).
 #'   \item \code{"available"}: Drop rows only if they are missing in group/covariates/cluster
-#'     columns, but allow partial usage of outcomes.
+#'     columns, but allow partial usage of outcomes. Each estimate uses the units with an
+#'     outcome in the reference period and in at least one of the periods it covers; a unit
+#'     observed in only some of those periods is averaged over the periods it has.
 #' }
 #' Default is \code{"listwise"}.
 #' @param nsims Number of simulations for bootstrap variance estimation.
@@ -46,7 +49,9 @@
 #'   \item{vartype}{Variance type used.}
 #'   \item{times}{All numeric time columns found.}
 #'   \item{G}{Group indicator (0/1).}
-#'   \item{ps}{Propensity scores (if \code{ipw} or \code{aipw} method used).}
+#'   \item{ps}{Propensity scores used by the event estimate (if \code{ipw} or \code{aipw} method used).
+#'     For \code{aipw}, these are the causal forest's own propensity scores.
+#'     \code{NA} for units the event estimate did not use.}
 #'   \item{call}{The matched call.}
 #'   \item{target.pop}{Character indicating the target population used.}
 #'
@@ -96,13 +101,41 @@ fdid <- function(s,
       close(tf_con)
     }, add = TRUE)
     sink(tf_con, type = "output"); sink(tf_con, type = "message")
-    old_warn <- getOption("warn"); options(warn = -1)
 
-    out <- ebal::ebalance(Treatment = Treatment, X = X)
+    # A failure inside ebalance() (e.g. "system is computationally singular"
+    # when no weights can balance the covariates) gets its own class, so that a
+    # bootstrap or jackknife replicate can be skipped and counted
+    balance <- function(tol) {
+      suppressWarnings(ebal::ebalance(Treatment = Treatment, X = X,
+                                      constraint.tolerance = tol))
+    }
+    # `X` is standardized and ebalance() compares the tolerance with covariate
+    # totals, so this asks for means within 1e-6 SD. If that fails, fall back
+    # on ebalance()'s default tolerance, but report it as not converged.
+    out <- tryCatch(
+      tryCatch(
+        balance(1e-6 * sum(Treatment)),
+        error = function(e) {
+          loose <- balance(1)
+          loose$converged <- FALSE
+          loose
+        }
+      ),
+      error = function(e) {
+        stop(errorCondition(
+          paste0("Entropy balancing failed: ", conditionMessage(e)),
+          class = "fdid_ebal_error"
+        ))
+      }
+    )
 
-    options(warn = old_warn)
     return(out)
   }
+
+  # Estimates (and numbers of replicates) for which entropy balancing did not
+  # converge; reported in one warning at the end.
+  ebal_failed      <- character(0)
+  ebal_failed_reps <- 0
 
   # Match arg:
   missing_data <- match.arg(missing_data)
@@ -344,7 +377,12 @@ fdid <- function(s,
       return(est_did(d, covar))
     }
     group1 <- d$G == 1
-    X <- d[, covar, drop=FALSE]
+    # Standardize the covariates: the exact solution does not depend on their
+    # units, but the convergence of ebal::ebalance() does.
+    X <- as.matrix(d[, covar, drop=FALSE])
+    sds <- apply(X, 2, sd)
+    sds[is.na(sds) | sds == 0] <- 1   # constant columns: ebalance() reports them
+    X <- scale(X, center = TRUE, scale = sds)
     eout <- silent_ebalance(Treatment = group1, X = X)
 
     wts <- rep(0, nrow(d))
@@ -360,6 +398,7 @@ fdid <- function(s,
     }
     cfit <- summary(mod)$coefficients["G", c(1,2,5,6)]
     names(cfit) <- c("Estimate","Std.Error","CI_Lower","CI_Upper")
+    attr(cfit, "ebal_failed") <- !isTRUE(eout$converged)
     cfit
   }
 
@@ -383,7 +422,8 @@ fdid <- function(s,
 
     # avoid 0/1 probabilities (infinite weights)
     eps <- 1e-6
-    ps <- pmin(pmax(as.numeric(ps), eps), 1 - eps)
+    ps_raw <- as.numeric(ps)
+    ps <- pmin(pmax(ps_raw, eps), 1 - eps)
 
     # 2) weights: ATT vs ATE
     wts <- switch(target.pop,
@@ -409,12 +449,14 @@ fdid <- function(s,
 
     est <- as.numeric(ipw["estimate"])
     se_ <- as.numeric(ipw["std.err"])
-    c(
+    out <- c(
       Estimate  = est,
       Std.Error = se_,
       CI_Lower  = est - 1.96 * se_,
       CI_Upper  = est + 1.96 * se_
     )
+    attr(out, "ps") <- ps_raw
+    out
   }
 
   # AIPW estimation using grf::causal_forest
@@ -426,7 +468,10 @@ fdid <- function(s,
     Y <- d$tempY
     W <- d$G
 
-    c.forest <- grf::causal_forest(X, Y, W)
+    # grf needs numeric cluster ids; with clusters, both the forest's sampling
+    # and the standard error are by cluster
+    cl <- if (is.null(cluster)) NULL else as.integer(factor(d[[cluster]]))
+    c.forest <- grf::causal_forest(X, Y, W, clusters = cl)
     att      <- grf::average_treatment_effect(
       c.forest,
       target.sample = switch(target.pop, "1" = "treated", "0" = "control", "all" = "all"),
@@ -434,12 +479,14 @@ fdid <- function(s,
     )
     est <- as.numeric(att["estimate"])
     se_ <- as.numeric(att["std.err"])
-    c(
+    out <- c(
       Estimate  = est,
       Std.Error = se_,
       CI_Lower  = est - 1.96 * se_,
       CI_Upper  = est + 1.96 * se_
     )
+    attr(out, "ps") <- as.numeric(c.forest$W.hat)
+    out
   }
 
 
@@ -459,12 +506,28 @@ fdid <- function(s,
     run_method(d, method, covar)
   }
 
+  # One bootstrap/jackknife replicate:
+  # c(estimate, 1 if entropy balancing did not converge); NA if it failed
+  replicate_est <- function(d, method, covar) {
+    fit <- tryCatch(run_method(d, method, covar),
+                    fdid_ebal_error = function(e) NULL)
+    if (is.null(fit)) return(c(NA_real_, 1))
+    c(fit[["Estimate"]], as.numeric(isTRUE(attr(fit, "ebal_failed"))))
+  }
+  # Split the replicates into estimates, and count the unbalanced ones
+  collect_reps <- function(reps) {
+    reps <- matrix(reps, nrow = 2)
+    ebal_failed_reps <<- ebal_failed_reps + sum(reps[2, ])
+    reps[1, ]
+  }
+
   do_bootstrap <- function(d, method, covar, B = nsims) {
-    main_est <- run_method(d, method, covar)["Estimate"]
+    main_fit <- run_method(d, method, covar)
+    main_est <- main_fit["Estimate"]
     one_boot <- function(i) {
       idx <- sample.int(nrow(d), replace = TRUE)
       db  <- d[idx, ]
-      run_method(db, method, covar)["Estimate"]
+      replicate_est(db, method, covar)
     }
     if (!parallel) {
       vals <- replicate(B, one_boot(1), simplify = TRUE)
@@ -480,25 +543,30 @@ fdid <- function(s,
         one_boot(i)
       }
     }
+    vals       <- collect_reps(vals)
     se_        <- sd(vals, na.rm = TRUE)
     boot_mean  <- mean(vals, na.rm = TRUE)
     q          <- quantile(vals, probs = c(0.025, 0.975), na.rm = TRUE)
     ci_lower   <- main_est - (q[2] - boot_mean)   # bias-corrected
     ci_upper   <- main_est + (boot_mean - q[1])
-    c(Estimate=main_est, Std.Error=se_, CI_Lower=ci_lower, CI_Upper=ci_upper)
+    out <- c(Estimate=main_est, Std.Error=se_, CI_Lower=ci_lower, CI_Upper=ci_upper)
+    attr(out, "ebal_failed") <- attr(main_fit, "ebal_failed")
+    attr(out, "ps") <- attr(main_fit, "ps")
+    out
   }
 
   do_jackknife <- function(d, method, covar) {
     n <- nrow(d)
-    main_est <- run_method(d, method, covar)["Estimate"]
+    main_fit <- run_method(d, method, covar)
+    main_est <- main_fit["Estimate"]
     one_jack <- function(i) {
       d_j <- d[-i, ]
-      run_method(d_j, method, covar)["Estimate"]
+      replicate_est(d_j, method, covar)
     }
     if (!parallel) {
-      jvals <- numeric(n)
+      jvals <- matrix(NA_real_, 2, n)
       for (i in seq_len(n)) {
-        jvals[i] <- one_jack(i)
+        jvals[, i] <- one_jack(i)
       }
     } else if (use_mclapply) {
       jvals <- unlist(parallel::mclapply(1:n, one_jack, mc.cores = cores,
@@ -512,6 +580,7 @@ fdid <- function(s,
         one_jack(i)
       }
     }
+    jvals <- collect_reps(jvals)
     est_mean <- mean(jvals, na.rm=TRUE)
     se_ <- sqrt((n - 1)/n * sum((jvals - est_mean)^2))
     #ci_ <- quantile(jvals, probs=c(0.025, 0.975), na.rm=TRUE)
@@ -519,21 +588,41 @@ fdid <- function(s,
     z_crit <- qnorm(1 - alpha/2)
     ci_lower <- main_est - z_crit * se_
     ci_upper <- main_est + z_crit * se_
-    c(Estimate=main_est, Std.Error=se_, CI_Lower=ci_lower, CI_Upper=ci_upper)
+    out <- c(Estimate=main_est, Std.Error=se_, CI_Lower=ci_lower, CI_Upper=ci_upper)
+    attr(out, "ebal_failed") <- attr(main_fit, "ebal_failed")
+    attr(out, "ps") <- attr(main_fit, "ps")
+    out
   }
 
-  get_estimate <- function(d, method, vartype, covar) {
-    if (vartype == "robust") {
+  # `label` names the estimate in the convergence warning
+  get_estimate <- function(d, method, vartype, covar, label) {
+    out <- if (vartype == "robust") {
       do_robust(d, method, covar)
     } else if (vartype == "bootstrap") {
       do_bootstrap(d, method, covar, nsims)
     } else if (vartype == "jackknife") {
       do_jackknife(d, method, covar)
     }
+    if (isTRUE(attr(out, "ebal_failed"))) ebal_failed <<- c(ebal_failed, label)
+    attr(out, "ebal_failed") <- NULL
+    out
   }
 
   # ----- Single FDID estimate (static) -----
-  static_result_vec <- get_estimate(s, method, vartype, covar)
+  # Units with no event-period (or no reference-period) outcome are dropped
+  # first, as in the dynamic, pre and post estimates
+  has_event <- !is.na(s$tempY)
+  static_result_vec <- get_estimate(s[has_event, , drop = FALSE],
+                                    method, vartype, covar, "event")
+  # Propensity scores the event estimate used (NULL unless ipw or aipw), in the
+  # order of `G`; NA for units it did not use
+  ps_used <- attr(static_result_vec, "ps")
+  ps_vec  <- NULL
+  if (!is.null(ps_used)) {
+    ps_vec <- rep(NA_real_, nrow(s))
+    ps_vec[has_event] <- ps_used
+  }
+  attr(static_result_vec, "ps") <- NULL
   static_result <- as.data.frame(t(static_result_vec))
 
   # ----- Dynamic FDID for each time column -----
@@ -558,7 +647,7 @@ fdid <- function(s,
       d_dyn <- s
       d_dyn$tempY <- d_dyn[[t_col]] - d_dyn[[ref_col]]
       d_dyn <- d_dyn[!is.na(d_dyn$tempY), , drop=FALSE]
-      est_vec <- get_estimate(d_dyn, method, vartype, covar)
+      est_vec <- get_estimate(d_dyn, method, vartype, covar, as.character(t_yr))
       dynamic_df[i, ] <- est_vec
     }
   }
@@ -617,32 +706,11 @@ fdid <- function(s,
     )
   }
 
-  # ----- Propensity Scores (only for IPW & AIPW) -----
-  ps_vec <- NULL
-  if (method %in% c("aipw", "ipw")) {
-    if (length(covar) == 0) {
-      ps_vec <- rep(mean(s$G, na.rm=TRUE), nrow(s))
-    } else if (method == "ipw") {
-      # match IPW estimation ps (GRF)
-      if (!requireNamespace("grf", quietly = TRUE)) {
-        stop("Method 'ipw' requires the 'grf' package.")
-      }
-      X <- s[, covar, drop = FALSE]
-      pf <- grf::probability_forest(X = X, Y = as.factor(s$G), seed = 1234)
-      ps_vec <- as.numeric(pf$predictions[, 2])
-    } else {
-      # AIPW output ps (GLM)
-      ps_formula <- as.formula(paste("G ~", paste(covar, collapse=" + ")))
-      ps_fit <- glm(ps_formula, data=s, family=binomial)
-      ps_vec <- predict(ps_fit, newdata=s, type="response")
-    }
-  }
-
   # ----- Pre-event & Post-event aggregates -----
   earliest_event_time <- min(tr_period)
   latest_event_time   <- max(tr_period)
 
-  get_aggregate_estimate <- function(sdata, time_vec, ref_col) {
+  get_aggregate_estimate <- function(sdata, time_vec, ref_col, label) {
     if (length(time_vec) == 0) {
       return(c(Estimate=NA, Std.Error=NA, CI_Lower=NA, CI_Upper=NA))
     }
@@ -659,17 +727,28 @@ fdid <- function(s,
     d_agg$tempY <- tmp - d_agg[[ref_col]]
 
     d_agg <- d_agg[!is.na(d_agg$tempY), , drop=FALSE]
-    get_estimate(d_agg, method, vartype, covar)
+    get_estimate(d_agg, method, vartype, covar, label)
   }
 
   pre_times <- dynamic_times[dynamic_times < earliest_event_time]
   post_times <- dynamic_times[dynamic_times > latest_event_time]
-  pre_event_vec  <- get_aggregate_estimate(s, pre_times, Y_ref_col)
-  post_event_vec <- get_aggregate_estimate(s, post_times, Y_ref_col)
+  pre_event_vec  <- get_aggregate_estimate(s, pre_times, Y_ref_col, "pre")
+  post_event_vec <- get_aggregate_estimate(s, post_times, Y_ref_col, "post")
 
   pre_event_result  <- as.data.frame(t(pre_event_vec))
   event_result      <- static_result
   post_event_result <- as.data.frame(t(post_event_vec))
+
+  if (length(ebal_failed) > 0) {
+    warning("Entropy balancing did not converge, so the covariate means of the ",
+            "G = 0 and G = 1 groups still differ and these estimates may be ",
+            "biased: ", paste(ebal_failed, collapse = ", "), ".", call. = FALSE)
+  }
+  if (ebal_failed_reps > 0) {
+    warning("Entropy balancing did not converge in ", ebal_failed_reps, " ",
+            vartype, " replicates (all estimates combined); the standard ",
+            "errors may be unreliable.", call. = FALSE)
+  }
 
   forced_cols <- c("Estimate", "Std.Error", "CI_Lower", "CI_Upper")
   colnames(pre_event_result)   <- forced_cols

@@ -31,7 +31,8 @@ Example: \code{c(1958, 1959, 1960, 1961)}.}
 
 \item{method}{A string specifying the estimation method.
 Options: \code{"ols1"}, \code{"ols2"}, \code{"did"}, \code{"ebal"}, \code{"ipw"}, \code{"aipw"}.
-Default is \code{"ols1"}.}
+Default is \code{"ols1"}.
+For \code{"ebal"}, a warning names the estimates for which entropy balancing did not converge.}
 
 \item{vartype}{A string specifying the variance estimation type.
 Options: \code{"robust"}, \code{"bootstrap"}, \code{"jackknife"}.
@@ -42,7 +43,9 @@ Default is \code{"robust"}.}
   \item \code{"listwise"}: Drop any row missing \strong{any} relevant column (including
     outcomes in the periods used).
   \item \code{"available"}: Drop rows only if they are missing in group/covariates/cluster
-    columns, but allow partial usage of outcomes.
+    columns, but allow partial usage of outcomes. Each estimate uses the units with an
+    outcome in the reference period and in at least one of the periods it covers; a unit
+    observed in only some of those periods is averaged over the periods it has.
 }
 Default is \code{"listwise"}.}
 
@@ -74,7 +77,9 @@ A list with the following components:
   \item{vartype}{Variance type used.}
   \item{times}{All numeric time columns found.}
   \item{G}{Group indicator (0/1).}
-  \item{ps}{Propensity scores (if \code{ipw} or \code{aipw} method used).}
+  \item{ps}{Propensity scores used by the event estimate (if \code{ipw} or \code{aipw} method used).
+    For \code{aipw}, these are the causal forest's own propensity scores.
+    \code{NA} for units the event estimate did not use.}
   \item{call}{The matched call.}
   \item{target.pop}{Character indicating the target population used.}
 }

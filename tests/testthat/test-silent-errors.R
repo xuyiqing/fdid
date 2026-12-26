@@ -60,3 +60,37 @@ test_that("ebal: bootstrap and jackknife keep the point estimate", {
   expect_equal(j$est$event$Estimate, r$est$event$Estimate)
   expect_true(b$est$event$Std.Error > 0 && j$est$event$Std.Error > 0)
 })
+
+test_that("ebal: matches exact balance, not ebalance()'s loose default", {
+  X  <- scale(as.matrix(wide[, c("x1", "x2")]))
+  e  <- ebal::ebalance(wide$G == 1, X, constraint.tolerance = 1e-8)
+  wt <- ifelse(wide$G == 1, 1, 0); wt[wide$G == 0] <- e$w
+  y  <- (wide$Y_4 + wide$Y_5) / 2 - wide$Y_3
+  f  <- fdid(wide, tr_period = 4:5, ref_period = 3, method = "ebal", target.pop = "1")
+  expect_equal(f$est$event$Estimate, unname(coef(lm(y ~ wide$G, weights = wt))[2]),
+               tolerance = 1e-6)
+})
+
+test_that("ebal: warns, naming the estimates, when exact balance is not reached", {
+  # x1 can be balanced only approximately
+  set.seed(11)
+  z <- wide[1:60, ]
+  x <- rnorm(60)
+  z$G  <- rbinom(60, 1, plogis(3 * x))
+  z$x1 <- exp(2 * x)
+  z$x2 <- NULL
+  run <- function(...) {
+    fdid(z, tr_period = 4:5, ref_period = 3, method = "ebal", target.pop = "1", ...)
+  }
+  w <- capture_warnings(f <- run())
+  expect_length(w, 1)
+  expect_match(w, "did not converge")
+  expect_match(w, "event, 1, 2, 4, 5, pre", fixed = TRUE)
+  expect_true(is.finite(f$est$event$Estimate))
+
+  # replicates that fail are counted, not silently used
+  set.seed(1)
+  w <- capture_warnings(run(vartype = "bootstrap", nsims = 10))
+  expect_length(w, 2)
+  expect_match(w[2], "did not converge in [0-9]+ bootstrap replicates")
+})

@@ -101,8 +101,22 @@ fdid <- function(s,
     # A failure inside ebalance() (e.g. "system is computationally singular"
     # when no weights can balance the covariates) gets its own class, so that a
     # bootstrap or jackknife replicate can be skipped and counted
+    balance <- function(tol) {
+      suppressWarnings(ebal::ebalance(Treatment = Treatment, X = X,
+                                      constraint.tolerance = tol))
+    }
+    # `X` is standardized and ebalance() compares the tolerance with covariate
+    # totals, so this asks for means within 1e-6 SD. If that fails, fall back
+    # on ebalance()'s default tolerance, but report it as not converged.
     out <- tryCatch(
-      suppressWarnings(ebal::ebalance(Treatment = Treatment, X = X)),
+      tryCatch(
+        balance(1e-6 * sum(Treatment)),
+        error = function(e) {
+          loose <- balance(1)
+          loose$converged <- FALSE
+          loose
+        }
+      ),
       error = function(e) {
         stop(errorCondition(
           paste0("Entropy balancing failed: ", conditionMessage(e)),

@@ -154,3 +154,16 @@ test_that("available: event and dynamic estimates for one year agree", {
     grDevices::dev.off()
   }
 })
+
+# ---- 4. fdid_prepare(): G or cluster that changes within a unit ----------
+
+test_that("fdid_prepare stops and names the units when G or the cluster changes", {
+  d <- panel
+  d$G[d$id %in% c(7, 12) & d$t > 3] <- 1 - d$G[d$id %in% c(7, 12) & d$t > 3]
+  expect_error(prep(d), "'G' must not change.*2 unit\\(s\\): 7, 12")
+
+  d <- panel
+  d$CL[d$t == 5] <- "other"
+  expect_error(prep(d, cluster = "CL"), "'CL' must not change.*200 unit\\(s\\): .*\\.\\.\\.")
+  expect_equal(nrow(prep(panel, cluster = "CL")), 200)
+})

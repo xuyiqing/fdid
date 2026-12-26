@@ -21,13 +21,15 @@ fdid_prepare(
 
 \item{X_labels}{A character vector specifying the column names of the time-varying covariates.}
 
-\item{G_label}{A string specifying the column name of the group variable (e.g., treatment vs. control).}
+\item{G_label}{A string specifying the column name of the group variable (e.g., treatment vs. control).
+It must not change over time within a unit.}
 
 \item{unit_label}{A string specifying the column name of the unit identifier (e.g., individual or entity).}
 
 \item{time_label}{A string specifying the column name of the time variable.}
 
-\item{cluster_label}{An optional string specifying the column name of the clustering variable. Default is `NULL`.}
+\item{cluster_label}{An optional string specifying the column name of the clustering variable. Default is `NULL`.
+It must not change over time within a unit.}
 }
 \value{
 A data frame in wide format with the following:
@@ -50,7 +52,7 @@ data <- data.frame(
   outcome = rnorm(12),
   covar1 = runif(12),
   covar2 = runif(12),
-  group = c(0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1)
+  group = rep(c(0, 1, 0), each = 4)
 )
 fdid_data <- fdid_prepare(
   data = data,

@@ -7,9 +7,11 @@
 #' @param Y_label A string specifying the column name of the outcome variable.
 #' @param X_labels A character vector specifying the column names of the time-varying covariates.
 #' @param G_label A string specifying the column name of the group variable (e.g., treatment vs. control).
+#'   It must not change over time within a unit.
 #' @param unit_label A string specifying the column name of the unit identifier (e.g., individual or entity).
 #' @param time_label A string specifying the column name of the time variable.
 #' @param cluster_label An optional string specifying the column name of the clustering variable. Default is `NULL`.
+#'   It must not change over time within a unit.
 #'
 #' @return A data frame in wide format with the following:
 #' - Outcome variable pivoted to wide format with time columns.
@@ -27,7 +29,7 @@
 #'   outcome = rnorm(12),
 #'   covar1 = runif(12),
 #'   covar2 = runif(12),
-#'   group = c(0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1)
+#'   group = rep(c(0, 1, 0), each = 4)
 #' )
 #' fdid_data <- fdid_prepare(
 #'   data = data,
@@ -51,6 +53,19 @@ fdid_prepare <- function(data,
                              time_label,
                              cluster_label = NULL) {
 
+  # 0. G and the cluster are fixed features of a unit. If one changes within a
+  #    unit, the joins below would duplicate the unit.
+  for (lab in c(G_label, cluster_label)) {
+    pairs   <- unique(data.frame(unit = data[[unit_label]], value = data[[lab]]))
+    changed <- unique(as.character(pairs$unit[duplicated(pairs$unit)]))
+    if (length(changed) > 0) {
+      shown <- paste(changed[seq_len(min(10, length(changed)))], collapse = ", ")
+      if (length(changed) > 10) shown <- paste0(shown, ", ...")
+      stop("'", lab, "' must not change over time within a unit, but it does for ",
+           length(changed), " unit(s): ", shown, call. = FALSE)
+    }
+  }
+
   # 1. Pivot the outcome to wide
   wide_data <- data %>%
     tidyr::pivot_wider(
@@ -71,8 +86,7 @@ fdid_prepare <- function(data,
     ungroup()
 
   # 3. Extract G_label and cluster_label (if present).
-  #    We'll take the first occurrence for each unit
-  #    (assuming they do not vary over time).
+  #    They do not vary within a unit (checked in step 0).
   #    Then we'll join these back to covar_data.
   if (!is.null(cluster_label)) {
     group_cluster_data <- data %>%
